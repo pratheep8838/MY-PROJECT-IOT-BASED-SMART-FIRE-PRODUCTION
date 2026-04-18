@@ -1,0 +1,119 @@
+#include <SoftwareSerial.h>
+#include <Servo.h>
+
+// --- Pin Definitions ---
+const int mq6Pin = A0;
+const int tempPin = A1;
+const int switchPin = 2;
+const int buzzer5VPin = 8;
+const int ledPin = 9;
+const int fanAnd12VBuzzerPin = 10; // Controls the transistor
+const int servoPin = 6;
+
+// --- Thresholds & Variables ---
+int gasThreshold = 400;       // Adjust based on your clean air baseline
+float tempThreshold = 50.0;   // High temperature threshold in Celsius
+bool alarmTriggered = false;  // Prevents sending SMS repeatedly
+
+// --- Objects ---
+SoftwareSerial sim800(3, 4);  // RX, TX for GSM Module
+Servo valveServo;
+
+void setup() {
+  // Initialize Pins
+  pinMode(mq6Pin, INPUT);
+  pinMode(tempPin, INPUT);
+  pinMode(switchPin, INPUT_PULLUP);
+  pinMode(buzzer5VPin, OUTPUT);
+  pinMode(ledPin, OUTPUT);
+  pinMode(fanAnd12VBuzzerPin, OUTPUT);
+  
+  // Initialize Servo
+  valveServo.attach(servoPin);
+  valveServo.write(0); // Set valve to "Open" position (0 degrees)
+  
+  // Initialize Serial Communication
+  Serial.begin(9600);
+  sim800.begin(9600);
+  
+  Serial.println("System Initializing... Warming up MQ-6 (20s).");
+  delay(20000); // Give the gas sensor time to heat up
+  Serial.println("System Ready.");
+}
+
+void loop() {
+  int isSystemOn = digitalRead(switchPin);
+  
+  // Only monitor if the master switch is ON
+  if (isSystemOn == LOW) { 
+    int gasValue = analogRead(mq6Pin);
+    
+    // Read and convert temperature
+    int tempRaw = analogRead(tempPin);
+    float voltage = tempRaw * (5.0 / 1023.0);
+    float temperature = voltage * 100.0; 
+
+    // Print to Serial Monitor for debugging
+    Serial.print("Gas Level: "); Serial.print(gasValue);
+    Serial.print(" | Temp: "); Serial.println(temperature);
+
+    // Check for Leak or Fire
+    if (gasValue > gasThreshold || temperature > tempThreshold) {
+      if (!alarmTriggered) {
+        String alertMsg = (gasValue > gasThreshold) ? "ALERT: LPG Leak Detected!" : "ALERT: High Temp Detected!";
+        triggerAlarm(alertMsg);
+        alarmTriggered = true; // Latch the alarm
+      }
+    } else {
+      // Normal conditions (Reset system if it was previously triggered and gas clears)
+      resetAlarm();
+    }
+  } else {
+    // System is turned off via switch
+    resetAlarm();
+  }
+  
+  delay(1000); // Read sensors every 1 second
+}
+
+// --- Helper Functions ---
+
+void triggerAlarm(String message) {
+  Serial.println(">>> ALARM TRIGGERED <<<");
+  Serial.println(message);
+
+  // 1. Activate Local Alarms
+  digitalWrite(buzzer5VPin, HIGH);
+  digitalWrite(ledPin, HIGH);
+  
+  // 2. Activate Fan & 12V Buzzer (via Transistor)
+  digitalWrite(fanAnd12VBuzzerPin, HIGH); 
+  
+  // 3. Close the Gas Valve
+  valveServo.write(90); // Rotate servo 90 degrees to shut valve
+  delay(500);           // Give servo time to move
+  
+  // 4. Send SMS
+  sendSMS(message);
+}
+
+void resetAlarm() {
+  digitalWrite(buzzer5VPin, LOW);
+  digitalWrite(ledPin, LOW);
+  digitalWrite(fanAnd12VBuzzerPin, LOW);
+  valveServo.write(0);  // Return valve to Open position
+  alarmTriggered = false;
+}
+
+void sendSMS(String msg) {
+  Serial.println("Sending SMS...");
+  sim800.print("AT+CMGF=1\r"); // Set SMS mode
+  delay(200);
+  sim800.print("AT+CMGS=\"+1234567890\"\r"); // REPLACE WITH YOUR MOBILE NUMBER
+  delay(200);
+  sim800.print(msg);
+  delay(200);
+  sim800.write(26); // Send CTRL+Z to send the message
+  delay(3000);
+  Serial.println("SMS Sent.");
+}
